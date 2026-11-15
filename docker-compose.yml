@@ -23,6 +23,7 @@ services:
     networks:
       - front-tier
       - back-tier
+      - test-tier
 
   result:
     build: ./result
