@@ -1,4 +1,4 @@
-FROM node:22-alpine3.23@sha256:6868d4695b947ee120bffaa463fecd68cde370d7bfec92955e7c8ac576b4f475 AS node
+FROM node:22-alpine3.25@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS node
 
 FROM node AS dependencies
 WORKDIR /deps
@@ -11,7 +11,8 @@ COPY server.js ./
 COPY views/ ./views/
 
 FROM app AS dev
-RUN apk add --no-cache tini && \
+RUN apk upgrade --no-cache && \
+    apk add --no-cache tini && \
     npm install --global nodemon@3.1.10 && \
     npm cache clean --force
 # Keep dependencies available when Compose bind-mounts the source directory.
@@ -22,8 +23,9 @@ USER 1000:1000
 ENTRYPOINT ["/sbin/tini", "--"]
 CMD ["nodemon", "--signal", "SIGTERM", "--inspect=0.0.0.0", "server.js"]
 
-FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS final
-RUN apk add --no-cache ca-certificates libstdc++ tini && \
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS final
+RUN apk upgrade --no-cache && \
+    apk add --no-cache ca-certificates libstdc++ tini && \
     addgroup -g 1000 node && \
     adduser -D -u 1000 -G node -s /sbin/nologin node
 COPY --from=node /usr/local/bin/node /usr/local/bin/node

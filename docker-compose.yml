@@ -67,7 +67,7 @@ services:
       - back-tier
 
   redis:
-    image: redis:alpine
+    build: ./redis
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
     healthcheck:
@@ -77,7 +77,7 @@ services:
       - redis-tier
 
   db:
-    image: postgres:15-alpine
+    build: ./postgres
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
     environment:
