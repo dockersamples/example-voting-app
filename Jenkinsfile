@@ -69,7 +69,7 @@ pipeline {
             }
             post {
                 always {
-                    archiveArtifacts append: false, allowEmptyArchive: true, fingerprint: true, artifacts: "ci-artifacts/${BUILD_NUMBER}/**/*"
+                    archiveArtifacts allowEmptyArchive: true, fingerprint: true, artifacts: "ci-artifacts/${BUILD_NUMBER}/**/*"
                 }
             }
         }
