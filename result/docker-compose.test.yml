@@ -23,6 +23,8 @@ services:
 
   result:
     build: .
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD for this legacy configuration}
     ports: ["80"]
     depends_on:
       - redis
@@ -33,6 +35,8 @@ services:
 
   worker:
     build: ../worker/
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD for this legacy configuration}
     depends_on:
       - redis
       - db
@@ -48,7 +52,7 @@ services:
     image: postgres:9.4
     environment:
       POSTGRES_USER: "postgres"
-      POSTGRES_PASSWORD: "postgres"
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD for this legacy configuration}
     volumes:
       - "db-data:/var/lib/postgresql/data"
     networks:

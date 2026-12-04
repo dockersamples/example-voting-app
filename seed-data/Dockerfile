@@ -8,9 +8,10 @@ RUN apt-get update \
 
 WORKDIR /seed
 
-COPY . .
+COPY make-data.py generate-votes.sh ./
 
 # create POST data files with ab friendly formats
 RUN python make-data.py
 
+USER 10001:10001
 CMD ["/seed/generate-votes.sh"]
