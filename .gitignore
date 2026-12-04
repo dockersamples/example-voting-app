@@ -6,3 +6,5 @@ obj/
 node_modules/
 
 /.secrets/
+
+/ci-artifacts/

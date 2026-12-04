@@ -3,8 +3,8 @@ FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0-noble@sha256:cf
 ARG TARGETARCH
 
 WORKDIR /source
-COPY Worker.csproj ./
-RUN dotnet restore -a "$TARGETARCH"
+COPY Worker.csproj packages.lock.json ./
+RUN dotnet restore --locked-mode -p:UseAppHost=false
 
 COPY Program.cs ./
 RUN dotnet publish -c Release -o /app -a "$TARGETARCH" --self-contained false --no-restore -p:UseAppHost=false

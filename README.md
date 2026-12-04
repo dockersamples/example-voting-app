@@ -30,7 +30,7 @@ The directory is Git-ignored and accessible only to its owner. Local Compose bin
 docker compose up -d --build --wait
 ```
 
-Vote is available at [localhost:8080](http://localhost:8080) and Result at [localhost:8081](http://localhost:8081). For source reloads and the Node inspector on loopback, use `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build --wait`. Add `--profile seed` only when you intend to populate that project's database. The separate prebuilt-image and Swarm examples use upstream demo images and their legacy credential setup. For the standalone prebuilt Compose file and legacy test file, set `POSTGRES_PASSWORD` in the calling environment. Use the existing database password when reusing a volume. The upstream prebuilt application images expect their demo password.
+Vote is available at [localhost:8080](http://localhost:8080) and Result at [localhost:8081](http://localhost:8081). For source reloads and the Node inspector on loopback, use `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build --wait`. Add `--profile seed` only when you intend to populate that project's database. The separate prebuilt-image and Swarm examples use upstream demo images and their legacy credential setup. For the standalone prebuilt Compose file, set `POSTGRES_PASSWORD` in the calling environment. Use the existing database password when reusing a volume. The upstream prebuilt application images expect their demo password.
 
 Alternately, if you want to run it on a [Docker Swarm](https://docs.docker.com/engine/swarm/), first make sure you have a swarm. If you don't, run:
 
@@ -79,3 +79,18 @@ The voting application only accepts one vote per client browser. It does not reg
 This isn't an example of a properly architected perfectly designed distributed app... it's just a simple
 example of the various types of pieces and languages you might see (queues, persistent data, etc), and how to
 deal with them in Docker at a basic level.
+
+## Continuous integration
+
+GitHub Actions validates pull requests on hosted Linux AMD64 and ARM64 runners.
+Jenkins uses a trusted Docker agent. Both run the same checks. To run them locally
+with Docker Compose, Buildx, Docker Scout, Python 3 and Git installed:
+
+```sh
+python3 ci/run.py all
+```
+
+Each run writes reports under `ci-artifacts/`. Set `CI_REPORTS` to a fresh directory
+for another run. The integration test creates its own project, binds ephemeral
+ports to loopback, and stops its containers when done. Set `CI_SEED=1` to exercise
+the optional seed profile.
