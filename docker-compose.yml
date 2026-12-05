@@ -1,96 +1,121 @@
-# version is now using "compose spec"
-# v2 and v3 are now combined!
-# docker-compose v1.27+ required
+x-hardened-app: &hardened-app
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  restart: unless-stopped
+
+x-probe: &probe
+  interval: 5s
+  timeout: 4s
+  retries: 6
+  start_period: 10s
+
+x-db-client: &db-client
+  POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
 
 services:
   vote:
-    build: 
-      context: ./vote
-      target: dev
+    <<: *hardened-app
+    build: ./vote
     depends_on:
       redis:
         condition: service_healthy
-    healthcheck: 
-      test: ["CMD", "curl", "-f", "http://localhost"]
-      interval: 15s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-    volumes:
-     - ./vote:/usr/local/app
+    healthcheck:
+      <<: *probe
+      test:
+        - CMD
+        - python
+        - -c
+        - "from urllib.request import urlopen; from redis import Redis; urlopen('http://127.0.0.1/', timeout=1).close(); assert Redis(host='redis', socket_connect_timeout=1, socket_timeout=1).ping()"
+    tmpfs:
+      - /tmp:mode=1777
     ports:
       - "8080:80"
     networks:
       - front-tier
-      - back-tier
+      - redis-tier
 
   result:
+    <<: *hardened-app
     build: ./result
-    # use nodemon rather than node for local dev
-    entrypoint: nodemon --inspect=0.0.0.0 server.js
+    environment: *db-client
+    secrets: [postgres_password]
     depends_on:
       db:
-        condition: service_healthy 
-    volumes:
-      - ./result:/usr/local/app
+        condition: service_healthy
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1/healthz', {signal: AbortSignal.timeout(2000)}).then(r => { if (!r.ok) process.exitCode = 1 }).catch(() => { process.exitCode = 1 })"]
     ports:
       - "8081:80"
-      - "127.0.0.1:9229:9229"
     networks:
       - front-tier
       - back-tier
 
   worker:
-    build:
-      context: ./worker
+    <<: *hardened-app
+    build: ./worker
+    environment: *db-client
+    secrets: [postgres_password]
     depends_on:
       redis:
-        condition: service_healthy 
+        condition: service_healthy
       db:
-        condition: service_healthy 
+        condition: service_healthy
     networks:
+      - redis-tier
       - back-tier
 
   redis:
-    image: redis:alpine
-    volumes:
-      - "./healthchecks:/healthchecks"
+    build: ./redis
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
     healthcheck:
-      test: /healthchecks/redis.sh
-      interval: "5s"
+      <<: *probe
+      test: ["CMD-SHELL", "test \"$$(redis-cli ping)\" = PONG"]
     networks:
-      - back-tier
+      - redis-tier
 
   db:
-    image: postgres:15-alpine
+    build: ./postgres
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
     environment:
-      POSTGRES_USER: "postgres"
-      POSTGRES_PASSWORD: "postgres"
+      <<: *db-client
+      POSTGRES_USER: postgres
+    secrets: [postgres_password]
     volumes:
-      - "db-data:/var/lib/postgresql/data"
-      - "./healthchecks:/healthchecks"
+      - db-data:/var/lib/postgresql/data
     healthcheck:
-      test: /healthchecks/postgres.sh
-      interval: "5s"
+      <<: *probe
+      test:
+        - CMD-SHELL
+        - 'PGPASSWORD="$$(cat "$$POSTGRES_PASSWORD_FILE")" PGCONNECT_TIMEOUT=2 psql --no-password -h db -U "$$POSTGRES_USER" -d "$${POSTGRES_DB:-$$POSTGRES_USER}" -v ON_ERROR_STOP=1 -Atqc "SELECT 1"'
     networks:
       - back-tier
 
-  # this service runs once to seed the database with votes
-  # it won't run unless you specify the "seed" profile
-  # docker compose --profile seed up -d
   seed:
     build: ./seed-data
-    profiles: ["seed"]
+    profiles: [seed]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
     depends_on:
       vote:
-        condition: service_healthy 
+        condition: service_healthy
     networks:
       - front-tier
-    restart: "no"
+
+secrets:
+  postgres_password:
+    file: ${POSTGRES_PASSWORD_PATH:-./.secrets/postgres_password}
 
 volumes:
   db-data:
 
 networks:
   front-tier:
+  redis-tier:
+    internal: true
   back-tier:
+    internal: true

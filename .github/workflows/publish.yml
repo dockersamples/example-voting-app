@@ -1,0 +1,67 @@
+name: Publish approved voting images
+
+on:
+  workflow_dispatch:
+    inputs:
+      approve_publish:
+        description: Authorize publishing the current default branch commit
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: voting-release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: inputs.approve_publish && github.ref_protected && github.repository_owner == 'alfabarry29' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    environment: registry-release
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      CI_PLATFORM: linux/${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install the pinned scanner
+        run: bash ci/install-scout.sh
+      - name: Authenticate the trusted Scout scan
+        env:
+          SCOUT_USER: ${{ secrets.SCOUT_DOCKERHUB_USERNAME }}
+          SCOUT_TOKEN: ${{ secrets.SCOUT_DOCKERHUB_TOKEN }}
+        run: printf '%s' "$SCOUT_TOKEN" | docker login --username "$SCOUT_USER" --password-stdin
+      - name: Select the release builder
+        run: docker buildx create --driver docker-container --name voting-ci --use
+      - name: Build and validate the exact release images
+        run: python3 ci/run.py all
+      - name: Publish approved GHCR images
+        env:
+          CI_PUBLISH_APPROVED: "1"
+          CI_REGISTRY: ghcr.io
+          CI_REGISTRY_NAMESPACE: alfabarry29
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 ci/run.py publish
+      - name: Archive release evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: ci-artifacts/
+          retention-days: 30
+          if-no-files-found: warn

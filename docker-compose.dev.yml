@@ -1,0 +1,16 @@
+services:
+  vote:
+    build:
+      context: ./vote
+      target: dev
+    volumes:
+      - ./vote:/usr/local/app:ro
+
+  result:
+    build:
+      context: ./result
+      target: dev
+    volumes:
+      - ./result:/usr/local/app:ro
+    ports:
+      - "127.0.0.1:9229:9229"
