@@ -210,7 +210,8 @@ def validate(root, reports, info, tag, run, current_image):
             for name in apps:
                 require(run("docker", "inspect", "-f", "{{.State.ExitCode}}", ids[name], capture=True) == "0",
                         f"{name}: forced or unsuccessful shutdown")
-            compose("start", "--wait", "--wait-timeout", "120", *apps)
+            compose("up", "-d", "--no-deps", "--no-recreate", "--no-build", "--pull", "never",
+                    "--wait", "--wait-timeout", "120", *apps)
             require(count() == 3, "database records lost during restart")
             Scores(client, endpoint("result")).expect(1, 2)
             if info["seed"]:
