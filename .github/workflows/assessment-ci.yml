@@ -1,0 +1,68 @@
+
+name: Vote Application Docker Smoke Test
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-smoke-test:
+    name: Build and Test Vote Docker Image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout PR code
+        uses: actions/checkout@v4
+
+      - name: Show Docker version
+        run: docker version
+
+      - name: Build Vote Docker image
+        run: |
+          docker build \
+            --tag vote-assessment:${{ github.sha }} \
+            ./vote
+
+      - name: Start Vote container
+        run: |
+          docker run -d \
+            --name vote-smoke-test \
+            -p 127.0.0.1:8080:80 \
+            vote-assessment:${{ github.sha }}
+
+      - name: Wait for application and test HTTP response
+        run: |
+          echo "Waiting for Vote application to become ready..."
+
+          for attempt in $(seq 1 30); do
+            status=$(curl -s \
+              -o /dev/null \
+              -w "%{http_code}" \
+              --max-time 2 \
+              http://127.0.0.1:8080/ || true)
+
+            if [ "$status" = "200" ]; then
+              echo "SUCCESS: Vote application returned HTTP 200"
+              exit 0
+            fi
+
+            echo "Attempt $attempt/30: HTTP status: ${status:-connection failed}"
+            sleep 2
+          done
+
+          echo "ERROR: Vote application did not return HTTP 200."
+          exit 1
+
+      - name: Show container logs on failure
+        if: failure()
+        run: |
+          echo "Container logs:"
+          docker logs vote-smoke-test || true
+
+      - name: Remove test container
+        if: always()
+        run: |
+          docker rm -f vote-smoke-test || true
