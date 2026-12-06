@@ -193,7 +193,7 @@ def build_stage():
         meta = REPORTS / f"{service}-build.json"
         run(*DOCKER, "buildx", "build", "--platform", current["platform"], "--load",
             "--label", f"org.opencontainers.image.revision={current['commit']}",
-            "--provenance=mode=min", "--metadata-file", str(meta), "-t", tag(service), context)
+            "--provenance=false", "--sbom=false", "--metadata-file", str(meta), "-t", tag(service), context)
         image = read_image(service)
         metadata = read(meta)
         index = metadata.get("containerimage.digest", "")
