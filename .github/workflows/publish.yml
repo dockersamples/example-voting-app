@@ -36,6 +36,8 @@ jobs:
         with:
           version: v29.9.3
           daemon-config: '{"features":{"containerd-snapshotter":true}}'
+      - name: Test release verifier negative cases
+        run: python3 -m unittest discover -s ci -p 'test_release.py' -v
       - name: Select the release builder
         run: |
           sudo apt-get update

@@ -26,6 +26,8 @@ ATTESTATIONS = {
     "https://spdx.dev/Document": "sbom",
 }
 PUBLICATION_ENABLED = False
+CREDENTIAL_KEY = re.compile(r"(?i)(password|token|secret|credential|private[_-]?key|access[_-]?key)")
+CREDENTIAL_URL = re.compile(rb"https?://[^/\s\"@]+:[^/\s\"@]+@")
 
 
 def read(path):
@@ -37,7 +39,68 @@ def digest(path):
         return "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def validate_build_metadata(metadata):
+    raw = json.dumps(metadata, sort_keys=True).encode()
+    require(not SECRET.search(raw) and not CREDENTIAL_URL.search(raw),
+            "Build metadata contains credential-shaped data")
+
+    def check_keys(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                require(not CREDENTIAL_KEY.search(str(key)),
+                        f"Sensitive key in Buildx metadata: {key}")
+                check_keys(item)
+        elif isinstance(value, list):
+            for item in value:
+                check_keys(item)
+
+    check_keys(metadata)
+
+
+def scanner_failures(scout, trivy):
+    failures = [f"Scout {level} {cve} {package}"
+                for cve, package, level in vulnerability_blocks(scout)]
+    require(trivy.get("SchemaVersion") == 2 and trivy.get("ArtifactType") == "container_image" and
+            trivy.get("Results"), "Incomplete Trivy image report")
+    for result in trivy["Results"]:
+        if result.get("Secrets"):
+            failures.append("Trivy detected a secret")
+        for item in result.get("Vulnerabilities") or []:
+            if item["Severity"] == "CRITICAL" or (item["Severity"] == "HIGH" and item.get("FixedVersion")):
+                failures.append(f"Trivy {item['Severity']} {item['VulnerabilityID']}")
+    return failures
+
+
+def verify_scanner_evidence(output, inventories):
+    evidence = {}
+    for platform in PLATFORMS:
+        arch = platform.split("/")[1]
+        reports = output / f"verify-{arch}"
+        for service in CONTEXTS:
+            child = inventories[service]["platforms"][platform]
+            paths = {
+                "scout": reports / f"{service}-scout.sarif",
+                "trivy": reports / f"{service}-trivy.json",
+                "sbom": reports / f"{service}.spdx.json",
+            }
+            require(all(path.is_file() and path.stat().st_size for path in paths.values()),
+                    f"{service}/{platform}: missing scanner or SBOM evidence")
+            scout = read(paths["scout"])
+            trivy = read(paths["trivy"])
+            require(trivy.get("Metadata", {}).get("ImageID") == child["config"]["digest"],
+                    f"{service}/{platform}: Trivy report is not bound to the exact image config")
+            failures = scanner_failures(scout, trivy)
+            require(not failures, f"{service}/{platform}: security policy blocked: {'; '.join(failures)}")
+            sbom = read(paths["sbom"])
+            require(sbom.get("spdxVersion", "").startswith("SPDX-") and sbom.get("packages"),
+                    f"{service}/{platform}: invalid standalone SPDX SBOM")
+            for path in paths.values():
+                evidence[str(path.relative_to(output))] = digest(path)
+    return evidence
+
+
 def verify(layout, metadata, revision, service):
+    validate_build_metadata(metadata)
     verified = {}
     size_by_digest = {}
 
@@ -129,7 +192,7 @@ def project_child(source, dest, child, tag):
     for descriptor in (child["descriptor"], child["config"], *child["layers"]):
         path = Path("blobs/sha256") / descriptor["digest"].split(":")[1]
         os.link(source / path, dest / path)
-    name = f"docker.io/library/{tag}"
+    name = tag if tag.startswith("docker.io/") else f"docker.io/library/{tag}"
     descriptor = dict(child["descriptor"], annotations={
         "org.opencontainers.image.ref.name": name,
         "io.containerd.image.name": name,
@@ -145,8 +208,8 @@ def scan_child(layout, reports, service, platform, child):
         with scout.open("w") as output, (reports / f"{service}-scout.log").open("w") as error:
             run("docker", "scout", "cves", "--platform", platform, "--format", "sarif",
                 f"oci-dir://{layout}", stdout=output, stderr=error)
-        failures.extend(f"{service}: Scout {level} {cve} {package}"
-                        for cve, package, level in vulnerability_blocks(read(scout)))
+        # Trivy is evaluated below; parsing the SARIF here also rejects malformed scanner output.
+        vulnerability_blocks(read(scout))
     except (subprocess.CalledProcessError, OSError, ValueError, KeyError) as error:
         failures.append(f"{service}: Scout did not produce a complete exact-child report ({type(error).__name__})")
 
@@ -167,9 +230,8 @@ def scan_child(layout, reports, service, platform, child):
                 failures.append(f"{service}: Trivy detected a secret")
                 result["Secrets"] = [{"RuleID": item["RuleID"], "Severity": item["Severity"]}
                                      for item in result["Secrets"]]
-            for item in result.get("Vulnerabilities") or []:
-                if item["Severity"] == "CRITICAL" or (item["Severity"] == "HIGH" and item.get("FixedVersion")):
-                    failures.append(f"{service}: Trivy {item['Severity']} {item['VulnerabilityID']}")
+        failures.extend(f"{service}: {failure}" for failure in scanner_failures(read(scout), report)
+                        if failure.startswith("Scout ") or failure.startswith("Trivy "))
         write(trivy, report)
     sbom = reports / f"{service}.spdx.json"
     run("trivy", "image", "--input", str(layout), "--platform", platform, "--disable-telemetry",
@@ -179,6 +241,8 @@ def scan_child(layout, reports, service, platform, child):
 
 
 def build(output, revision):
+    require(re.fullmatch(r"[0-9a-f]{40}", revision) is not None, "Revision must be a full Git commit SHA")
+    require(not output.exists() or not any(output.iterdir()), "Release output directory must be empty")
     output.mkdir(parents=True, exist_ok=True)
     for service, context in CONTEXTS.items():
         bases(context)
@@ -199,7 +263,7 @@ def validate(output, revision, clean):
     for platform in PLATFORMS:
         arch = platform.split("/")[1]
         reports = output / f"verify-{arch}"
-        reports.mkdir()
+        reports.mkdir(exist_ok=False)
         project = f"voting-oci-{secrets.token_hex(5)}"
         info = {"platform": platform, "project": project, "seed": False}
         if prefix := os.environ.get(f"CI_RELEASE_IPAM_{arch.upper()}"):
@@ -209,7 +273,7 @@ def validate(output, revision, clean):
         failures = []
 
         def tag(service):
-            return f"{project}-{service}:{revision}-{arch}"
+            return f"docker.io/library/{project}-{service}:{revision}-{arch}"
 
         def current_image(service):
             child = inventories[service]["platforms"][platform]
@@ -248,9 +312,11 @@ def validate(output, revision, clean):
     for service in CONTEXTS:
         require(verify(output / service, read(output / f"{service}-build.json"), revision, service)
                 == inventories[service], f"{service}: release artifact changed during validation")
+    evidence = verify_scanner_evidence(output, inventories)
     write(output / "release-gate.json", {"revision": revision, "source_clean": clean,
                                          "passed": not any(all_failures.values()),
-                                         "images": inventories, "failures": all_failures})
+                                         "images": inventories, "failures": all_failures,
+                                         "scanner_evidence_sha256": evidence})
     require(not any(all_failures.values()), "Exact-artifact release gate blocked; see release-gate.json")
 
 
@@ -274,6 +340,9 @@ def promote(output, revision):
         metadata = read(output / f"{service}-build.json")
         require(verify(layout, metadata, revision, service) == gate["images"][service],
                 f"{service}: artifact differs from the passing gate")
+    evidence = verify_scanner_evidence(output, gate["images"])
+    require(evidence == gate["scanner_evidence_sha256"],
+            "Scanner evidence is missing or changed after qualification")
     destinations = {service: f"docker://ghcr.io/alfabarry29/voting-app-{service}:{revision}"
                     for service in APP}
     for destination in destinations.values():
