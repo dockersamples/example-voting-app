@@ -300,40 +300,7 @@ def policy_stage():
 
 
 def publish_stage():
-    current = info()
-    gate = read(REPORTS / "gate.json")
-    if (os.environ.get("CI_PUBLISH_APPROVED") != "1" or current["dirty"] or not use_scout() or
-            not gate["passed"] or gate["run"] != current):
-        raise ValueError("Publishing requires trusted explicit approval and a passing clean run")
-    if run("git", "rev-parse", "HEAD", capture=True) != current["commit"] or run(
-            "git", "status", "--porcelain", capture=True):
-        raise ValueError("Checkout changed since validation")
-    registry = os.environ["CI_REGISTRY"]
-    namespace = os.environ["CI_REGISTRY_NAMESPACE"]
-    if not ((registry == "ghcr.io" and namespace == "alfabarry29") or
-            (registry == "docker.io" and re.fullmatch(r"[a-z0-9][a-z0-9_-]+", namespace))):
-        raise ValueError("Unexpected registry destination")
-    username = os.environ["CI_REGISTRY_USER"]
-    token = os.environ["CI_REGISTRY_TOKEN"]
-    endpoint = os.environ.get("DOCKER_HOST") or run(
-        *DOCKER, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}", capture=True)
-    with tempfile.TemporaryDirectory() as config:
-        auth = {key: value for key, value in os.environ.items() if key != "DOCKER_CONTEXT"}
-        auth.update(DOCKER_CONFIG=config, DOCKER_HOST=endpoint)
-        run(*DOCKER, "login", registry, "-u", username, "--password-stdin", input=token + "\n", env=auth)
-        targets = {}
-        for service in APP:
-            current_image(service)
-            image = f"{registry}/{namespace}/voting-app-{service}:{current['commit']}-{current['platform'].split('/')[1]}"
-            targets[service] = image
-            existing = subprocess.run((*DOCKER, "buildx", "imagetools", "inspect", image),
-                                      text=True, capture_output=True, env=auth)
-            if existing.returncode == 0 or not re.search(r"manifest unknown|not found",
-                                                        existing.stderr, re.I):
-                raise ValueError(f"Cannot prove release tag is unused: {image}")
-        for service, image in targets.items():
-            run(*DOCKER, "image", "tag", tag(service), image, env=auth)
-            run(*DOCKER, "image", "push", image, env=auth)
+    raise ValueError("Publishing is disabled pending attested release qualification")
 
 
 def integration_stage():

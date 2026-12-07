@@ -160,6 +160,16 @@ def validate(root, reports, info, tag, run, current_image):
 
             ids = {name: compose("ps", "-q", name, capture=True) for name in services}
             actual = {name: json.loads(run("docker", "inspect", ids[name], capture=True))[0] for name in ids}
+            db = actual["db"]
+            require(db["Image"] == current_image("db")["Id"], "PostgreSQL is running the wrong image")
+            data_mounts = [mount for mount in db["Mounts"]
+                           if mount["Destination"] == "/var/lib/postgresql/data"]
+            require(len(data_mounts) == 1 and data_mounts[0]["Type"] == "volume" and
+                    data_mounts[0]["Name"] == f"{info['project']}_db-data-ubuntu",
+                    "PostgreSQL must use the isolated Ubuntu data volume")
+            require(compose("exec", "-T", "db", "id", "-u", capture=True) == "999" and
+                    sql("SHOW server_version_num") == "150020",
+                    "PostgreSQL must run as UID 999 on version 15.20")
             networks = {name: set(item["NetworkSettings"]["Networks"]) for name, item in actual.items()}
             require(not networks["vote"] & networks["db"], "Vote shares PostgreSQL network")
             require(not networks["result"] & networks["redis"], "Result shares Redis network")
@@ -198,7 +208,7 @@ def validate(root, reports, info, tag, run, current_image):
             client.request(vote + "/", b"vote=a", {"Cookie": "voter_id=ci-db-outage"})
             run("docker", "start", ids["db"])
             wait_for(lambda: client.http_status(result + "/healthz") == 200 and count() == 2,
-                     "database recovery and queued vote")
+                     "database recovery and queued vote", duration=90)
             run("docker", "restart", ids["redis"])
             wait_for(lambda: compose("exec", "-T", "redis", "redis-cli", "ping", capture=True) == "PONG",
                      "Redis recovery")

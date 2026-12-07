@@ -1,10 +1,14 @@
-name: Publish approved voting images
+name: Validate attested voting release
 
 on:
   workflow_dispatch:
     inputs:
+      approve_release_validation:
+        description: Authorize local validation of the current protected default branch commit
+        type: boolean
+        default: false
       approve_publish:
-        description: Authorize publishing the current default branch commit
+        description: Authorize registry promotion when publication is enabled
         type: boolean
         default: false
 
@@ -16,52 +20,85 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
-    if: inputs.approve_publish && github.ref_protected && github.repository_owner == 'alfabarry29' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+  validate-release:
+    if: inputs.approve_release_validation && github.ref_protected && github.repository_owner == 'alfabarry29' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     environment: registry-release
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     env:
-      CI_PLATFORM: linux/${{ matrix.arch }}
+      CI_ALLOW_EMULATION: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the pinned scanner
-        run: bash ci/install-scout.sh
-      - name: Authenticate the trusted Scout scan
+          ref: ${{ github.sha }}
+      - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
+        with:
+          version: v29.9.3
+          daemon-config: '{"features":{"containerd-snapshotter":true}}'
+      - name: Select the release builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user-static binfmt-support
+          sudo update-binfmts --enable qemu-aarch64
+          docker buildx create --driver docker-container --name voting-release --use
+      - name: Build immutable attested OCI layouts
+        run: python3 ci/release.py build "$RUNNER_TEMP/voting-release" --revision "$GITHUB_SHA"
+      - name: Install the pinned scanners
+        run: |
+          bash ci/install-scout.sh
+          bash ci/install-trivy.sh
+          printf '%s\n' "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Authenticate Scout
         env:
           SCOUT_USER: ${{ secrets.SCOUT_DOCKERHUB_USERNAME }}
           SCOUT_TOKEN: ${{ secrets.SCOUT_DOCKERHUB_TOKEN }}
         run: printf '%s' "$SCOUT_TOKEN" | docker login --username "$SCOUT_USER" --password-stdin
-      - name: Select the release builder
-        run: docker buildx create --driver docker-container --name voting-ci --use
-      - name: Build and validate the exact release images
-        run: python3 ci/run.py all
-      - name: Publish approved GHCR images
-        env:
-          CI_PUBLISH_APPROVED: "1"
-          CI_REGISTRY: ghcr.io
-          CI_REGISTRY_NAMESPACE: alfabarry29
-          CI_REGISTRY_USER: ${{ github.actor }}
-          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 ci/run.py publish
-      - name: Archive release evidence
+      - name: Scan and test exact OCI platform images
+        run: python3 ci/release.py validate "$RUNNER_TEMP/voting-release" --revision "$GITHUB_SHA"
+      - name: Archive validation evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-linux-${{ matrix.arch }}
-          path: ci-artifacts/
-          retention-days: 30
+          name: voting-release-evidence-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/voting-release/verify-*/
+            ${{ runner.temp }}/voting-release/verified-indexes.json
+            ${{ runner.temp }}/voting-release/release-gate.json
+          retention-days: 14
           if-no-files-found: warn
+      - name: Archive the passing OCI layouts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: voting-release-${{ github.sha }}
+          path: ${{ runner.temp }}/voting-release/
+          retention-days: 14
+          if-no-files-found: error
+  promote:
+    # This workflow accepts only workflow_dispatch during qualification.
+    if: github.event_name == 'repository_dispatch' && inputs.approve_publish
+    needs: validate-release
+    environment: registry-release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: voting-release-${{ github.sha }}
+          path: ${{ runner.temp }}/voting-release/
+      - name: Promote the gated OCI indexes and verify registry content
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_AUTH_FILE: ${{ runner.temp }}/voting-release-auth.json
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends skopeo
+          umask 077
+          printf '%s' "$REGISTRY_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          python3 ci/release.py promote "$RUNNER_TEMP/voting-release" --revision "$GITHUB_SHA"

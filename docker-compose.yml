@@ -17,6 +17,7 @@ services:
   vote:
     <<: *hardened-app
     build: ./vote
+    stop_grace_period: 35s
     depends_on:
       redis:
         condition: service_healthy
@@ -85,7 +86,7 @@ services:
       POSTGRES_USER: postgres
     secrets: [postgres_password]
     volumes:
-      - db-data:/var/lib/postgresql/data
+      - db-data-ubuntu:/var/lib/postgresql/data
     healthcheck:
       <<: *probe
       test:
@@ -111,7 +112,8 @@ secrets:
     file: ${POSTGRES_PASSWORD_PATH:-./.secrets/postgres_password}
 
 volumes:
-  db-data:
+  # The Ubuntu build needs a fresh cluster or a logical restore from Alpine.
+  db-data-ubuntu:
 
 networks:
   front-tier:

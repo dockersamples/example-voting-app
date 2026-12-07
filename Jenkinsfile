@@ -10,8 +10,6 @@ pipeline {
         string(name: 'IPAM_PREFIX', defaultValue: '', description: 'Optional unused IPv4 prefix, e.g. 10.203.120')
         booleanParam(name: 'SEED', defaultValue: false, description: 'Run the isolated 3,000-vote seed check')
         booleanParam(name: 'PUBLISH', defaultValue: false, description: 'Request a separately approved registry publication')
-        choice(name: 'REGISTRY', choices: ['ghcr.io', 'docker.io'], description: 'Approved publishing destination')
-        string(name: 'DOCKERHUB_NAMESPACE', defaultValue: '', description: 'Authorized Docker Hub account or organization')
     }
     stages {
         stage('Trusted branch validation') {
@@ -42,26 +40,9 @@ pipeline {
                 stage('Integration testing') { steps { sh 'python3 ci/run.py integration' } }
                 stage('SBOM generation') { steps { sh 'python3 ci/run.py sbom' } }
                 stage('Security policy evaluation') { steps { sh 'python3 ci/run.py policy' } }
-                stage('Optional image publishing') {
-                    when {
-                        beforeInput true
-                        expression { params.PUBLISH }
-                    }
-                    input {
-                        message 'Publish the validated commit to the selected registry?'
-                        submitter 'voting-release-approvers'
-                    }
-                    steps {
-                        script {
-                            def credentialId = params.REGISTRY == 'ghcr.io' ? 'voting-app-ghcr' : 'voting-app-dockerhub'
-                            def namespace = params.REGISTRY == 'ghcr.io' ? 'alfabarry29' : params.DOCKERHUB_NAMESPACE
-                            withEnv(["CI_REGISTRY=${params.REGISTRY}", "CI_REGISTRY_NAMESPACE=${namespace}", 'CI_PUBLISH_APPROVED=1']) {
-                                withCredentials([usernamePassword(credentialsId: credentialId, usernameVariable: 'CI_REGISTRY_USER', passwordVariable: 'CI_REGISTRY_TOKEN')]) {
-                                    sh 'set +x; python3 ci/run.py publish'
-                                }
-                            }
-                        }
-                    }
+                stage('Publication disabled') {
+                    when { expression { params.PUBLISH } }
+                    steps { error('Publishing requires the dedicated attested release path') }
                 }
                 stage('Test and security report archiving') {
                     steps { echo 'The stage post action archives evidence even when a check fails.' }
