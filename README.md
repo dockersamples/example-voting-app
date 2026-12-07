@@ -63,3 +63,74 @@ The voting application only accepts one vote per client browser. It does not reg
 This isn't an example of a properly architected perfectly designed distributed app... it's just a simple
 example of the various types of pieces and languages you might see (queues, persistent data, etc), and how to
 deal with them in Docker at a basic level.
+
+
+
+---
+
+# Pull Request CI Assessment
+
+## Purpose
+
+A GitHub Actions pull-request check that verifies the Docker vote application builds, starts, and successfully serves HTTP 200.
+
+## Workflow
+
+**File:** `.github/workflows/vote-smoke-test.yml`
+
+The workflow:
+
+1. Runs on pull request creation, updates, and reopening.
+2. Uses a GitHub-hosted `ubuntu-24.04` runner.
+3. Checks out the proposed pull-request code.
+4. Builds the existing `./vote/Dockerfile` using `./vote` as the build context.
+5. Builds the default final application image.
+6. Starts a container from the newly built image.
+7. Maps container port 80 to host port 18080.
+8. Retries HTTP GET requests to `/` for up to 60 seconds.
+9. Requires HTTP 200 for a successful check.
+10. Captures container logs on failure and removes the test container.
+
+## Local Verification
+
+The following commands reproduce the smoke test locally:
+
+```bash
+docker build -t vote-assessment:test -f ./vote/Dockerfile ./vote
+
+docker run -d \
+  --name vote-assessment \
+  -p 18080:80 \
+  vote-assessment:test
+
+curl -i http://localhost:18080/
+
+docker logs vote-assessment
+
+docker rm -f vote-assessment
+```
+
+**Verified result:** HTTP 200 OK from the vote application root endpoint.
+
+## Assessment Baseline
+
+`63e9150ca17af4ed05880d4245e486481f73fcb4`
+
+## Implementation Commit
+
+`11daf7a45af42d431fd890c1a2656d2c874b0762`
+
+## Local Tool Versions
+
+| Tool | Version |
+|---|---|
+| Ubuntu | 24.04.4 LTS (WSL2) |
+| Docker Engine | 29.8.0 |
+| Docker Buildx | 0.37.0 |
+| Docker Compose | 5.5.1 |
+
+GitHub Actions runner, Docker, Buildx, and curl versions are recorded in the workflow logs. The tested commit SHA is also printed.
+
+## Limitation
+
+This smoke test verifies application startup and the root HTTP endpoint only. It does not test vote submission, Redis connectivity, or the complete multi-service application stack.
