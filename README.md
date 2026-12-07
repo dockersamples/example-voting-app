@@ -108,3 +108,29 @@ curl -i http://localhost:18080/
 docker logs vote-assessment
 
 docker rm -f vote-assessment
+```
+
+**Verified result:** HTTP 200 OK from the vote application root endpoint.
+
+## Assessment Baseline
+
+`63e9150ca17af4ed05880d4245e486481f73fcb4`
+
+## Implementation Commit
+
+`11daf7a45af42d431fd890c1a2656d2c874b0762`
+
+## Local Tool Versions
+
+| Tool | Version |
+|---|---|
+| Ubuntu | 24.04.4 LTS (WSL2) |
+| Docker Engine | 29.8.0 |
+| Docker Buildx | 0.37.0 |
+| Docker Compose | 5.5.1 |
+
+GitHub Actions runner, Docker, Buildx, and curl versions are recorded in the workflow logs. The tested commit SHA is also printed.
+
+## Limitation
+
+This smoke test verifies application startup and the root HTTP endpoint only. It does not test vote submission, Redis connectivity, or the complete multi-service application stack.
