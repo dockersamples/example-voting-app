@@ -1,0 +1,93 @@
+name: Vote Application Smoke Test
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+
+permissions:
+  contents: read
+
+jobs:
+  vote-smoke-test:
+    name: Build and HTTP Smoke Test
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout pull request code
+        uses: actions/checkout@v4
+
+      - name: Show tool versions
+        run: |
+          echo "Tested commit: $(git rev-parse HEAD)"
+          docker --version
+          docker buildx version
+          curl --version | head -n 1
+
+      - name: Build vote application image
+        run: |
+          docker build \
+            --tag vote-assessment:ci \
+            --file ./vote/Dockerfile \
+            ./vote
+
+      - name: Run HTTP smoke test
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          CONTAINER_NAME="vote-smoke-test"
+          HOST_PORT="18080"
+
+          cleanup() {
+            exit_code=$?
+
+            if [[ "$exit_code" -ne 0 ]]; then
+              echo "::error::Vote smoke test failed. Container logs:"
+              docker logs "$CONTAINER_NAME" 2>&1 || true
+            fi
+
+            docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+            exit "$exit_code"
+          }
+
+          trap cleanup EXIT
+
+          docker run -d \
+            --name "$CONTAINER_NAME" \
+            -p "127.0.0.1:${HOST_PORT}:80" \
+            vote-assessment:ci
+
+          echo "Waiting for vote application..."
+
+          deadline=$((SECONDS + 60))
+          last_result="No HTTP response"
+
+          while (( SECONDS < deadline )); do
+            if http_code=$(curl \
+              --silent \
+              --output /dev/null \
+              --write-out "%{http_code}" \
+              --max-time 3 \
+              "http://127.0.0.1:${HOST_PORT}/" 2>/dev/null); then
+
+              last_result="HTTP ${http_code}"
+
+              if [[ "$http_code" == "200" ]]; then
+                echo "SUCCESS: Vote application returned HTTP 200."
+                exit 0
+              fi
+            else
+              last_result="Connection failed"
+            fi
+
+            sleep 2
+          done
+
+          echo "::error::Application did not return HTTP 200 within 60 seconds."
+          echo "Last result: ${last_result}"
+          exit 1

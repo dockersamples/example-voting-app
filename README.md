@@ -1,65 +1,66 @@
-# Example Voting App
 
-A simple distributed application running across multiple Docker containers.
+# Vote Application – Pull Request CI
 
-## Getting started
+## Purpose
 
-Download [Docker Desktop](https://www.docker.com/products/docker-desktop) for Mac or Windows. [Docker Compose](https://docs.docker.com/compose) will be automatically installed. On Linux, make sure you have the latest version of [Compose](https://docs.docker.com/compose/install/).
+This repository contains a GitHub Actions check for the Docker Voting App's `vote` application.
 
-This solution uses Python, Node.js, .NET, with Redis for messaging and Postgres for storage.
+The check verifies that the application image can build, start, and serve an HTTP request successfully.
 
-Run in this directory to build and run the app:
+## CI workflow
 
-```shell
-docker compose up
+Workflow: `.github/workflows/vote-smoke-test.yml`
+
+The workflow:
+
+1. Runs on pull request creation, updates, and reopening.
+2. Uses a GitHub-hosted `ubuntu-24.04` runner.
+3. Checks out the proposed pull request code.
+4. Builds `./vote/Dockerfile` using `./vote` as its build context.
+5. Starts a container from the default final image stage.
+6. Publishes container port 80 to host port 18080.
+7. Retries HTTP GET requests to `/` for up to 60 seconds.
+8. Requires HTTP 200 to pass.
+9. Prints container logs on failure and removes the test container.
+
+## Reproduce locally
+
+From the repository root:
+
+```bash
+docker build -t vote-assessment:test -f ./vote/Dockerfile ./vote
+
+docker run -d \
+  --name vote-assessment \
+  -p 18080:80 \
+  vote-assessment:test
+
+curl -i http://localhost:18080/
+
+docker logs vote-assessment
+
+docker rm -f vote-assessment
 ```
 
-The `vote` app will be running at [http://localhost:8080](http://localhost:8080), and the `results` will be at [http://localhost:8081](http://localhost:8081).
+Expected response: `HTTP 200 OK`.
 
-Alternately, if you want to run it on a [Docker Swarm](https://docs.docker.com/engine/swarm/), first make sure you have a swarm. If you don't, run:
+## Assessment baseline
 
-```shell
-docker swarm init
-```
+`63e9150ca17af4ed05880d4245e486481f73fcb4`
 
-Once you have your swarm, in this directory run:
+## Tool versions
 
-```shell
-docker stack deploy --compose-file docker-stack.yml vote
-```
+Local development environment:
 
-## Run the app in Kubernetes
+- Ubuntu 24.04.4 LTS (WSL2)
+- Docker Engine 29.8.0
+- Docker Buildx 0.37.0
+- Docker Compose 5.5.1
 
-The folder k8s-specifications contains the YAML specifications of the Voting App's services.
+GitHub Actions runner and Docker versions are printed in the workflow logs.
 
-Run the following command to create the deployments and services. Note it will create these resources in your current namespace (`default` if you haven't changed it.)
+The tested pull request commit SHA is also printed in the workflow logs.
 
-```shell
-kubectl create -f k8s-specifications/
-```
+## Limitation
 
-The `vote` web app is then available on port 31000 on each host of the cluster, the `result` web app is available on port 31001.
-
-To remove them, run:
-
-```shell
-kubectl delete -f k8s-specifications/
-```
-
-## Architecture
-
-![Architecture diagram](architecture.excalidraw.png)
-
-* A front-end web app in [Python](/vote) which lets you vote between two options
-* A [Redis](https://hub.docker.com/_/redis/) which collects new votes
-* A [.NET](/worker/) worker which consumes votes and stores them in…
-* A [Postgres](https://hub.docker.com/_/postgres/) database backed by a Docker volume
-* A [Node.js](/result) web app which shows the results of the voting in real time
-
-## Notes
-
-The voting application only accepts one vote per client browser. It does not register additional votes if a vote has already been submitted from a client.
-
-This isn't an example of a properly architected perfectly designed distributed app... it's just a simple
-example of the various types of pieces and languages you might see (queues, persistent data, etc), and how to
-deal with them in Docker at a basic level.
+This smoke test verifies only that the vote application starts and serves its root page. It does not test vote submission, Redis connectivity, or the complete multi-service application.
