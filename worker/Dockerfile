@@ -1,28 +1,16 @@
-# because of dotnet, we always build on amd64, and target platforms in cli
-# dotnet doesn't support QEMU for building or running. 
-# (errors common in arm/v7 32bit) https://github.com/dotnet/dotnet-docker/issues/1537
-# https://hub.docker.com/_/microsoft-dotnet
-# hadolint ignore=DL3029
-# to build for a different platform than your host, use --platform=<platform>
-# for example, if you were on Intel (amd64) and wanted to build for ARM, you would use:
-# docker buildx build --platform "linux/arm64/v8" .
-
-# build compiles the program for the builder's local platform
-FROM --platform=${BUILDPLATFORM} mcr.microsoft.com/dotnet/sdk:7.0 AS build
-ARG TARGETPLATFORM
+# Run the SDK on the builder architecture and publish for the target architecture.
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0-noble@sha256:cf3f65c82e25016f002204a1940137934f5a368b4fa7084b6b744b08a4832eff AS build
 ARG TARGETARCH
-ARG BUILDPLATFORM
-RUN echo "I am running on $BUILDPLATFORM, building for $TARGETPLATFORM"
 
 WORKDIR /source
-COPY *.csproj .
-RUN dotnet restore -a $TARGETARCH
+COPY Worker.csproj packages.lock.json ./
+RUN dotnet restore --locked-mode -p:UseAppHost=false
 
-COPY . .
-RUN dotnet publish -c release -o /app -a $TARGETARCH --self-contained false --no-restore
+COPY Program.cs ./
+RUN dotnet publish -c Release -o /app -a "$TARGETARCH" --self-contained false --no-restore -p:UseAppHost=false
 
-# app image
-FROM mcr.microsoft.com/dotnet/runtime:7.0
+FROM mcr.microsoft.com/dotnet/runtime:10.0-noble-chiseled-extra@sha256:0e1af2ea6f4cbf944d533e6bb6bb2dba1be932464d743b1abe7d450ac35749bb
 WORKDIR /app
-COPY --from=build /app .
+COPY --from=build /app/ ./
+USER $APP_UID
 ENTRYPOINT ["dotnet", "Worker.dll"]

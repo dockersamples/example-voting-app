@@ -1,8 +1,6 @@
 using System;
-using System.Data.Common;
-using System.Linq;
-using System.Net;
-using System.Net.Sockets;
+using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Newtonsoft.Json;
 using Npgsql;
@@ -16,138 +14,147 @@ namespace Worker
         {
             try
             {
-                var pgsql = OpenDbConnection("Server=db;Username=postgres;Password=postgres;");
-                var redisConn = OpenRedisConnection("redis");
-                var redis = redisConn.GetDatabase();
-
-                // Keep alive is not implemented in Npgsql yet. This workaround was recommended:
-                // https://github.com/npgsql/npgsql/issues/1214#issuecomment-235828359
-                var keepAliveCommand = pgsql.CreateCommand();
-                keepAliveCommand.CommandText = "SELECT 1";
-
-                var definition = new { vote = "", voter_id = "" };
-                while (true)
+                var passwordFile = Environment.GetEnvironmentVariable("POSTGRES_PASSWORD_FILE");
+                var password = string.IsNullOrEmpty(passwordFile)
+                    ? Environment.GetEnvironmentVariable("POSTGRES_PASSWORD")
+                    : File.ReadAllText(passwordFile).TrimEnd('\n');
+                if (string.IsNullOrEmpty(password))
                 {
-                    // Slow down to prevent CPU spike, only query each 100ms
-                    Thread.Sleep(100);
-
-                    // Reconnect redis if down
-                    if (redisConn == null || !redisConn.IsConnected) {
-                        Console.WriteLine("Reconnecting Redis");
-                        redisConn = OpenRedisConnection("redis");
-                        redis = redisConn.GetDatabase();
-                    }
-                    string json = redis.ListLeftPopAsync("votes").Result;
-                    if (json != null)
-                    {
-                        var vote = JsonConvert.DeserializeAnonymousType(json, definition);
-                        Console.WriteLine($"Processing vote for '{vote.vote}' by '{vote.voter_id}'");
-                        // Reconnect DB if down
-                        if (!pgsql.State.Equals(System.Data.ConnectionState.Open))
-                        {
-                            Console.WriteLine("Reconnecting DB");
-                            pgsql = OpenDbConnection("Server=db;Username=postgres;Password=postgres;");
-                        }
-                        else
-                        { // Normal +1 vote requested
-                            UpdateVote(pgsql, vote.voter_id, vote.vote);
-                        }
-                    }
-                    else
-                    {
-                        keepAliveCommand.ExecuteNonQuery();
-                    }
+                    Console.Error.WriteLine("A PostgreSQL password is required");
+                    return 1;
                 }
+
+                var settings = new NpgsqlConnectionStringBuilder
+                {
+                    Host = "db",
+                    Username = "postgres",
+                    Database = "postgres",
+                    Password = password,
+                    Timeout = 3,
+                    CommandTimeout = 3
+                };
+
+                using var stopping = new CancellationTokenSource();
+                using var termination = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
+                {
+                    context.Cancel = true;
+                    stopping.Cancel();
+                });
+                using var interrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, context =>
+                {
+                    context.Cancel = true;
+                    stopping.Cancel();
+                });
+
+                ProcessVotes(settings.ConnectionString, stopping.Token);
+                return 0;
+            }
+            catch (PostgresException ex)
+            {
+                Console.Error.WriteLine($"Worker failed (PostgreSQL {ex.SqlState})");
+                return 1;
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine(ex.ToString());
+                Console.Error.WriteLine($"Worker failed ({ex.GetType().Name})");
                 return 1;
             }
         }
 
-        private static NpgsqlConnection OpenDbConnection(string connectionString)
+        private static void ProcessVotes(string connectionString, CancellationToken stopping)
         {
-            NpgsqlConnection connection;
+            var redisOptions = ConfigurationOptions.Parse("redis");
+            redisOptions.AbortOnConnectFail = false;
+            using var redis = ConnectionMultiplexer.Connect(redisOptions);
+            using var database = new NpgsqlConnection(connectionString);
+            var definition = new { vote = "", voter_id = "" };
+            var pending = RedisValue.Null;
 
-            while (true)
+            while (!stopping.IsCancellationRequested || !pending.IsNull)
             {
                 try
                 {
-                    connection = new NpgsqlConnection(connectionString);
-                    connection.Open();
-                    break;
+                    if (database.State != System.Data.ConnectionState.Open)
+                    {
+                        database.Open();
+                        using var schema = database.CreateCommand();
+                        schema.CommandText = @"CREATE TABLE IF NOT EXISTS votes (
+                                                   id VARCHAR(255) NOT NULL UNIQUE,
+                                                   vote VARCHAR(255) NOT NULL
+                                               )";
+                        schema.ExecuteNonQuery();
+                    }
+
+                    if (pending.IsNull && !stopping.IsCancellationRequested)
+                    {
+                        pending = redis.GetDatabase().ListLeftPop("votes");
+                    }
+
+                    if (!pending.IsNull)
+                    {
+                        var vote = JsonConvert.DeserializeAnonymousType((string)pending, definition);
+                        UpdateVote(database, vote.voter_id, vote.vote);
+                        pending = RedisValue.Null;
+                        Console.WriteLine($"Processed vote for '{vote.vote}' by '{vote.voter_id}'");
+                    }
+                    else
+                    {
+                        stopping.WaitHandle.WaitOne(100);
+                    }
                 }
-                catch (SocketException)
+                catch (NpgsqlException ex) when (ex.IsTransient || IsDatabaseRestarting(ex))
                 {
-                    Console.Error.WriteLine("Waiting for db");
-                    Thread.Sleep(1000);
-                }
-                catch (DbException)
-                {
-                    Console.Error.WriteLine("Waiting for db");
-                    Thread.Sleep(1000);
-                }
-            }
-
-            Console.Error.WriteLine("Connected to db");
-
-            var command = connection.CreateCommand();
-            command.CommandText = @"CREATE TABLE IF NOT EXISTS votes (
-                                        id VARCHAR(255) NOT NULL UNIQUE,
-                                        vote VARCHAR(255) NOT NULL
-                                    )";
-            command.ExecuteNonQuery();
-
-            return connection;
-        }
-
-        private static ConnectionMultiplexer OpenRedisConnection(string hostname)
-        {
-            // Use IP address to workaround https://github.com/StackExchange/StackExchange.Redis/issues/410
-            var ipAddress = GetIp(hostname);
-            Console.WriteLine($"Found redis at {ipAddress}");
-
-            while (true)
-            {
-                try
-                {
-                    Console.Error.WriteLine("Connecting to redis");
-                    return ConnectionMultiplexer.Connect(ipAddress);
+                    database.Close();
+                    Console.Error.WriteLine("Waiting for PostgreSQL");
+                    WaitToRetry(stopping, pending);
                 }
                 catch (RedisConnectionException)
                 {
-                    Console.Error.WriteLine("Waiting for redis");
-                    Thread.Sleep(1000);
+                    Console.Error.WriteLine("Waiting for Redis");
+                    WaitToRetry(stopping, pending);
+                }
+                catch (RedisTimeoutException)
+                {
+                    Console.Error.WriteLine("Waiting for Redis");
+                    WaitToRetry(stopping, pending);
                 }
             }
         }
 
-        private static string GetIp(string hostname)
-            => Dns.GetHostEntryAsync(hostname)
-                .Result
-                .AddressList
-                .First(a => a.AddressFamily == AddressFamily.InterNetwork)
-                .ToString();
+        private static bool IsDatabaseRestarting(NpgsqlException exception)
+        {
+            // Npgsql 4 does not mark server shutdown responses as transient.
+            return exception is PostgresException postgres &&
+                postgres.SqlState is "57P01" or "57P02" or "57P03";
+        }
+
+        private static void WaitToRetry(CancellationToken stopping, RedisValue pending)
+        {
+            if (pending.IsNull)
+            {
+                stopping.WaitHandle.WaitOne(1000);
+            }
+            else
+            {
+                // Finish the already-dequeued vote during the shutdown grace period.
+                Thread.Sleep(1000);
+            }
+        }
 
         private static void UpdateVote(NpgsqlConnection connection, string voterId, string vote)
         {
-            var command = connection.CreateCommand();
+            using var command = connection.CreateCommand();
+            command.CommandText = "INSERT INTO votes (id, vote) VALUES (@id, @vote)";
+            command.Parameters.AddWithValue("@id", voterId);
+            command.Parameters.AddWithValue("@vote", vote);
             try
             {
-                command.CommandText = "INSERT INTO votes (id, vote) VALUES (@id, @vote)";
-                command.Parameters.AddWithValue("@id", voterId);
-                command.Parameters.AddWithValue("@vote", vote);
                 command.ExecuteNonQuery();
             }
-            catch (DbException)
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
             {
                 command.CommandText = "UPDATE votes SET vote = @vote WHERE id = @id";
                 command.ExecuteNonQuery();
-            }
-            finally
-            {
-                command.Dispose();
             }
         }
     }
