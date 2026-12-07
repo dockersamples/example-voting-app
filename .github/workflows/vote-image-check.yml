@@ -1,0 +1,74 @@
+
+name: Vote Image Smoke Test
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  vote-image-smoke-test:
+    name: Build and test vote image
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout PR code
+        uses: actions/checkout@v4
+
+      - name: Show Docker version
+        run: docker --version
+
+      - name: Build vote application image
+        run: |
+          docker build \
+            --tag vote-smoke-test:ci \
+            --file ./vote/Dockerfile \
+            ./vote
+
+      - name: Run container and test HTTP response
+        shell: bash
+        run: |
+          set -e
+
+          CONTAINER_NAME="vote-smoke-test"
+          SUCCESS=false
+
+          cleanup() {
+            if [ "$SUCCESS" != "true" ]; then
+              echo "Smoke test failed. Container logs:"
+              docker logs "$CONTAINER_NAME" 2>&1 || true
+            fi
+
+            docker rm -f "$CONTAINER_NAME" 2>/dev/null || true
+          }
+
+          trap cleanup EXIT
+
+          docker run -d \
+            --name "$CONTAINER_NAME" \
+            -p 8080:80 \
+            vote-smoke-test:ci
+
+          echo "Waiting for application startup..."
+
+          for attempt in $(seq 1 30); do
+            HTTP_STATUS=$(curl \
+              --connect-timeout 2 \
+              --max-time 3 \
+              -s -o /dev/null \
+              -w "%{http_code}" \
+              http://127.0.0.1:8080/ || true)
+
+            if [ "$HTTP_STATUS" = "200" ]; then
+              echo "SUCCESS: Vote application returned HTTP 200."
+              SUCCESS=true
+              exit 0
+            fi
+
+            echo "Attempt $attempt/30: HTTP status $HTTP_STATUS"
+            sleep 2
+          done
+
+          echo "ERROR: Application failed to return HTTP 200."
+          exit 1
