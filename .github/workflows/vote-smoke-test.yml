@@ -1,0 +1,63 @@
+name: Vote Image Smoke Test
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  smoke-test-vote:
+    name: Build and Smoke Test Vote Container
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout PR code
+        uses: actions/checkout@v4
+
+      - name: Record environment and commit details
+        run: |
+          echo "Tested Commit: $(git rev-parse HEAD)"
+          docker --version
+          curl --version | head -n 1
+
+      - name: Build vote Docker image
+        run: |
+          docker build -t vote-app:pr-test -f ./vote/Dockerfile ./vote
+
+      - name: Start vote container and verify HTTP 200
+        run: |
+          CONTAINER_NAME="vote-smoke-test"
+          HOST_PORT=8080
+
+          # Start container in detached mode mapping host port 8080 to container port 80
+          docker run -d --name "$CONTAINER_NAME" -p ${HOST_PORT}:80 vote-app:pr-test
+
+          # Cleanup function to print logs on failure and remove container afterward
+          cleanup() {
+            EXIT_CODE=$?
+            if [ $EXIT_CODE -ne 0 ]; then
+              echo "=== Smoke test failed. Capturing container logs ==="
+              docker logs "$CONTAINER_NAME" || true
+            fi
+            echo "=== Removing test container ==="
+            docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          # Retry loop with bounded timeout (30 attempts * 2 seconds = 60 seconds max)
+          echo "Waiting for vote service to return HTTP 200 on port ${HOST_PORT}..."
+          for i in $(seq 1 30); do
+            HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:${HOST_PORT}/" || true)
+            if [ "$HTTP_CODE" = "200" ]; then
+              echo "Success! Received HTTP 200 from vote container on attempt $i."
+              exit 0
+            fi
+            echo "Attempt $i/30: received status '$HTTP_CODE', retrying in 2s..."
+            sleep 2
+          done
+
+          echo "ERROR: Timed out waiting for HTTP 200 from vote container."
+          exit 1
