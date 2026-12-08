@@ -75,6 +75,7 @@ jobs:
             jq -e '
               [.jobs[] | select(.conclusion == "success" and
                 any(.steps[]; .name == "Test, build, scan and evaluate" and .conclusion == "success") and
+                any(.steps[]; .name == "Test Redis recovery and rollback" and .conclusion == "success") and
                 any(.steps[]; .name == "Archive test, scan and supply-chain evidence" and .conclusion == "success")) |
                 .name] | sort == ["Validate linux/amd64", "Validate linux/arm64"]'
           if [[ "$PROMOTION" == true ]]; then
