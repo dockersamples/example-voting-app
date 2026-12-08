@@ -14,9 +14,9 @@ class VoteTests(unittest.TestCase):
         self.assertIsNotNone(client.get_cookie("voter_id"))
         with patch("app.Redis") as redis:
             self.assertEqual(client.post("/", data={"vote": "b"}).status_code, 200)
-        queue, raw = redis.return_value.rpush.call_args.args
-        self.assertEqual(queue, "votes")
-        self.assertEqual(json.loads(raw), {"vote": "b", "voter_id": client.get_cookie("voter_id").value})
+        queue, raw = redis.return_value.xadd.call_args.args
+        self.assertEqual(queue, "votes-stream")
+        self.assertEqual(json.loads(raw["payload"]), {"vote": "b", "voter_id": client.get_cookie("voter_id").value})
 
 
 if __name__ == "__main__":
