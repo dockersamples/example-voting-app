@@ -344,7 +344,7 @@ def promote(output, revision):
     require(evidence == gate["scanner_evidence_sha256"],
             "Scanner evidence is missing or changed after qualification")
     destinations = {service: f"docker://ghcr.io/alfabarry29/voting-app-{service}:{revision}"
-                    for service in APP}
+                    for service in CONTEXTS}
     for destination in destinations.values():
         existing = subprocess.run(("skopeo", "inspect", "--raw", destination),
                                   capture_output=True, text=True)

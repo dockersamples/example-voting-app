@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -147,6 +148,44 @@ class ReleaseVerifierTests(unittest.TestCase):
         findings = release.scanner_failures(scout, trivy)
         self.assertTrue(any("CVE-2099-0001" in item for item in findings))
         self.assertTrue(any("CVE-2099-0002" in item for item in findings))
+
+    def test_all_six_destinations_use_digest_preserving_copy_and_readback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            event = output / "event.json"
+            release.write(event, {"inputs": {"approve_publish": "true"},
+                                  "repository": {"default_branch": "main"}})
+            env = {
+                "GITHUB_ACTIONS": "true", "GITHUB_REF_PROTECTED": "true",
+                "GITHUB_SHA": REVISION, "GITHUB_REPOSITORY": "alfabarry29/example-voting-app",
+                "GITHUB_EVENT_PATH": str(event), "GITHUB_REF": "refs/heads/main",
+            }
+            services = ("vote", "result", "worker", "db", "redis", "seed")
+            images = {service: {"fixture": service} for service in services}
+            release.write(output / "release-gate.json", {
+                "revision": REVISION, "source_clean": True, "passed": True,
+                "failures": {platform: [] for platform in release.PLATFORMS},
+                "images": images, "scanner_evidence_sha256": {},
+            })
+            for service in services:
+                release.write(output / f"{service}-build.json", {})
+            with patch.object(release, "PUBLICATION_ENABLED", True), patch.dict(os.environ, env), \
+                    patch.object(release, "verify", side_effect=lambda _, __, ___, service: images[service]) as verify, \
+                    patch.object(release, "verify_scanner_evidence", return_value={}), \
+                    patch.object(release.subprocess, "run") as inspect, patch.object(release, "run") as copy:
+                inspect.return_value.returncode = 1
+                inspect.return_value.stderr = "manifest unknown"
+                release.promote(output, REVISION)
+
+            destinations = [f"docker://ghcr.io/alfabarry29/voting-app-{service}:{REVISION}" for service in services]
+            self.assertEqual([call.args[0][-1] for call in inspect.call_args_list], destinations)
+            for i, destination in enumerate(destinations):
+                upload, download = (call.args for call in copy.call_args_list[2 * i:2 * i + 2])
+                self.assertEqual(upload[:4], ("skopeo", "copy", "--all", "--preserve-digests"))
+                self.assertEqual(download[:4], upload[:4])
+                self.assertEqual(upload[-1], destination)
+                self.assertEqual(download[-2], destination)
+            self.assertEqual(verify.call_count, 12)
 
     def test_publish_request_is_rejected_when_disabled(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(release, "PUBLICATION_ENABLED", False):
