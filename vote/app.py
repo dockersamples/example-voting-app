@@ -1,4 +1,4 @@
-from flask import Flask, render_template, request, make_response, g
+from flask import Flask, abort, render_template, request, make_response, g
 from redis import Redis
 import os
 import socket
@@ -32,9 +32,11 @@ def hello():
     if request.method == 'POST':
         redis = get_redis()
         vote = request.form['vote']
+        if vote not in ('a', 'b') or len(voter_id) > 255 or '\0' in voter_id:
+            abort(400)
         app.logger.info('Received vote for %s', vote)
         data = json.dumps({'voter_id': voter_id, 'vote': vote})
-        redis.rpush('votes', data)
+        redis.xadd('votes-stream', {'payload': data})
 
     resp = make_response(render_template(
         'index.html',

@@ -1,50 +1,27 @@
-var app = angular.module('catsvsdogs', []);
-var socket = io.connect();
-
-var bg1 = document.getElementById('background-stats-1');
-var bg2 = document.getElementById('background-stats-2');
-
-app.controller('statsCtrl', function($scope){
-  $scope.aPercent = 50;
-  $scope.bPercent = 50;
-
-  var updateScores = function(){
-    socket.on('scores', function (json) {
-       data = JSON.parse(json);
-       var a = parseInt(data.a || 0);
-       var b = parseInt(data.b || 0);
-
-       var percentages = getPercentages(a, b);
-
-       bg1.style.width = percentages.a + "%";
-       bg2.style.width = percentages.b + "%";
-
-       $scope.$apply(function () {
-         $scope.aPercent = percentages.a;
-         $scope.bPercent = percentages.b;
-         $scope.total = a + b;
-       });
-    });
-  };
-
-  var init = function(){
-    document.body.style.opacity=1;
-    updateScores();
-  };
-  socket.on('message',function(data){
-    init();
-  });
+const socket = io.connect();
+const backgroundA = document.getElementById('background-stats-1');
+const backgroundB = document.getElementById('background-stats-2');
+const scoreA = document.getElementById('score-a');
+const scoreB = document.getElementById('score-b');
+const voteCount = document.getElementById('result');
+const formatPercent = new Intl.NumberFormat(undefined, {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1
 });
 
-function getPercentages(a, b) {
-  var result = {};
+socket.on('message', function () {
+  document.body.style.opacity = 1;
+});
 
-  if (a + b > 0) {
-    result.a = Math.round(a / (a + b) * 100);
-    result.b = 100 - result.a;
-  } else {
-    result.a = result.b = 50;
-  }
+socket.on('scores', function (json) {
+  const { a = 0, b = 0 } = JSON.parse(json);
+  const total = a + b;
+  const percentA = total > 0 ? Math.round(a / total * 100) : 50;
+  const percentB = 100 - percentA;
 
-  return result;
-}
+  backgroundA.style.width = percentA + '%';
+  backgroundB.style.width = percentB + '%';
+  scoreA.textContent = formatPercent.format(percentA) + '%';
+  scoreB.textContent = formatPercent.format(percentB) + '%';
+  voteCount.textContent = total === 0 ? 'No votes yet' : total + (total === 1 ? ' vote' : ' votes');
+});

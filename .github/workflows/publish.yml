@@ -1,0 +1,194 @@
+name: Validate attested voting release
+
+on:
+  workflow_dispatch:
+    inputs:
+      approved_sha:
+        description: Full SHA of the approved protected default-branch commit
+        type: string
+        required: true
+      native_ci_run_id:
+        description: Successful native validation run for the approved commit
+        type: string
+        required: true
+      qualification_run_id:
+        description: Successful release validation run, required for promotion
+        type: string
+      approved_gate_sha256:
+        description: SHA-256 of the reviewed release gate, required for promotion
+        type: string
+      approve_release_validation:
+        description: Authorize local validation of the current protected default branch commit
+        type: boolean
+        default: false
+      approve_publish:
+        description: Authorize registry promotion when publication is enabled
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: voting-release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  verify-authorization:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'alfabarry29/example-voting-app' &&
+      github.ref_protected &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      inputs.approved_sha == github.sha
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      qualification_attempt: ${{ steps.evidence.outputs.qualification_attempt }}
+    steps:
+      - name: Verify exact-commit native CI and release evidence source
+        id: evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ inputs.native_ci_run_id }}
+          QUALIFICATION_RUN: ${{ inputs.qualification_run_id }}
+          GATE_SHA256: ${{ inputs.approved_gate_sha256 }}
+          RELEASE_VALIDATION: ${{ inputs.approve_release_validation }}
+          PROMOTION: ${{ inputs.approve_publish }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          [[ "$CI_RUN" =~ ^[1-9][0-9]*$ ]]
+          if [[ "$RELEASE_VALIDATION" == "$PROMOTION" ]]; then
+            echo "Choose exactly one release operation." >&2
+            exit 1
+          fi
+          repo="repos/$GITHUB_REPOSITORY"
+          ci_attempt=$(gh api "$repo/actions/runs/$CI_RUN" | jq -er \
+            --arg sha "$GITHUB_SHA" --arg branch "$DEFAULT_BRANCH" '
+              select(.path == ".github/workflows/validate.yml" and .event == "push" and
+                .head_branch == $branch and .head_sha == $sha and .conclusion == "success") |
+              .run_attempt')
+          gh api "$repo/actions/runs/$CI_RUN/attempts/$ci_attempt/jobs" |
+            jq -e '
+              [.jobs[] | select(.conclusion == "success" and
+                any(.steps[]; .name == "Test, build, scan and evaluate" and .conclusion == "success") and
+                any(.steps[]; .name == "Test Redis recovery and rollback" and .conclusion == "success") and
+                any(.steps[]; .name == "Archive test, scan and supply-chain evidence" and .conclusion == "success")) |
+                .name] | sort == ["Validate linux/amd64", "Validate linux/arm64"]'
+          if [[ "$PROMOTION" == true ]]; then
+            if ! [[ "$QUALIFICATION_RUN" =~ ^[1-9][0-9]*$ && "$GATE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "Promotion requires a qualification run ID and a lowercase gate SHA-256." >&2
+              exit 1
+            fi
+            qualification_attempt=$(gh api "$repo/actions/runs/$QUALIFICATION_RUN" | jq -er \
+              --arg sha "$GITHUB_SHA" --arg branch "$DEFAULT_BRANCH" '
+                select(.path == ".github/workflows/publish.yml" and .event == "workflow_dispatch" and
+                  .head_branch == $branch and .head_sha == $sha and .conclusion == "success") |
+                .run_attempt')
+            gh api "$repo/actions/runs/$QUALIFICATION_RUN/attempts/$qualification_attempt/jobs" |
+              jq -e 'any(.jobs[]; .name == "validate-release" and .conclusion == "success")'
+            printf 'qualification_attempt=%s\n' "$qualification_attempt" >> "$GITHUB_OUTPUT"
+          fi
+
+  validate-release:
+    needs: verify-authorization
+    if: inputs.approve_release_validation
+    environment: registry-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CI_ALLOW_EMULATION: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
+        with:
+          version: v29.9.3
+          daemon-config: '{"features":{"containerd-snapshotter":true}}'
+      - name: Test security policy and release verifier
+        run: |
+          python3 -m unittest discover -s ci -p 'test_policy.py' -v
+          python3 -m unittest discover -s ci -p 'test_release.py' -v
+      - name: Select the release builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user-static binfmt-support
+          sudo update-binfmts --enable qemu-aarch64
+          docker buildx create --driver docker-container --name voting-release --use
+      - name: Build immutable attested OCI layouts
+        run: python3 ci/release.py build "$RUNNER_TEMP/voting-release" --revision "$GITHUB_SHA"
+      - name: Install the pinned scanners
+        run: |
+          bash ci/install-scout.sh
+          bash ci/install-trivy.sh
+          printf '%s\n' "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Authenticate Scout
+        env:
+          SCOUT_USER: ${{ secrets.SCOUT_DOCKERHUB_USERNAME }}
+          SCOUT_TOKEN: ${{ secrets.SCOUT_DOCKERHUB_TOKEN }}
+        run: printf '%s' "$SCOUT_TOKEN" | docker login --username "$SCOUT_USER" --password-stdin
+      - name: Scan and test exact OCI platform images
+        run: python3 ci/release.py validate "$RUNNER_TEMP/voting-release" --revision "$GITHUB_SHA"
+      - name: Record approval checksum
+        run: sha256sum "$RUNNER_TEMP/voting-release/release-gate.json"
+
+      - name: Archive validation evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: voting-release-evidence-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/voting-release/verify-*/
+            ${{ runner.temp }}/voting-release/verified-indexes.json
+            ${{ runner.temp }}/voting-release/release-gate.json
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Archive the passing OCI layouts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: voting-release-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/voting-release/
+          retention-days: 14
+          if-no-files-found: error
+  promote:
+    if: inputs.approve_publish && vars.REGISTRY_PUBLICATION_ENABLED == 'true'
+    needs: verify-authorization
+    environment: registry-release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: voting-release-${{ github.sha }}-${{ needs.verify-authorization.outputs.qualification_attempt }}
+          run-id: ${{ inputs.qualification_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/voting-release/
+      - name: Verify the approved gate checksum
+        env:
+          APPROVED_GATE_SHA256: ${{ inputs.approved_gate_sha256 }}
+        run: |
+          [[ "$APPROVED_GATE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$APPROVED_GATE_SHA256" "$RUNNER_TEMP/voting-release/release-gate.json" |
+            sha256sum --check --strict
+      - name: Promote the gated OCI indexes and verify registry content
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_AUTH_FILE: ${{ runner.temp }}/voting-release-auth.json
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends skopeo
+          umask 077
+          printf '%s' "$REGISTRY_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          python3 ci/release.py promote "$RUNNER_TEMP/voting-release" --revision "$GITHUB_SHA"

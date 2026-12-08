@@ -1,0 +1,69 @@
+name: Validate voting app
+
+on:
+  pull_request:
+  push:
+    branches: [main, feature/voting-app-devops, feature/voting-app-release-integration]
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Run the isolated 3,000-vote seed check
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate linux/${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      CI_PLATFORM: linux/${{ matrix.arch }}
+      CI_SCANNER: trivy
+      CI_SEED: ${{ inputs.seed && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install the pinned scanner
+        run: |
+          bash ci/install-trivy.sh
+          printf '%s\n' "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Select an isolated Buildx builder
+        run: docker buildx create --driver docker-container --name voting-ci --use
+      - name: Test, build, scan and evaluate
+        run: python3 ci/run.py all
+      - name: Test release verifier
+        shell: bash
+        run: |
+          mkdir -p ci-artifacts
+          python3 -m unittest discover -s ci -p 'test_release.py' -v 2>&1 | tee ci-artifacts/release-verifier-tests.log
+      - name: Test Redis recovery and rollback
+        shell: bash
+        run: |
+          mkdir -p ci-artifacts
+          python3 -m unittest discover -s ci -p 'test_redis_alerts.py' -v 2>&1 | tee ci-artifacts/redis-alert-tests.log
+          python3 -u ci/redis_operations.py 2>&1 | tee ci-artifacts/redis-operations.log
+      - name: Archive test, scan and supply-chain evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: voting-linux-${{ matrix.arch }}
+          path: ci-artifacts/
+          retention-days: 14
+          if-no-files-found: warn
