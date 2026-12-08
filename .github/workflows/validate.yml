@@ -48,6 +48,11 @@ jobs:
         run: docker buildx create --driver docker-container --name voting-ci --use
       - name: Test, build, scan and evaluate
         run: python3 ci/run.py all
+      - name: Test release verifier
+        shell: bash
+        run: |
+          mkdir -p ci-artifacts
+          python3 -m unittest discover -s ci -p 'test_release.py' -v 2>&1 | tee ci-artifacts/release-verifier-tests.log
       - name: Test Redis recovery and rollback
         shell: bash
         run: |
