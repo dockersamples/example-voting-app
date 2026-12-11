@@ -1,0 +1,54 @@
+name: Vote smoke test
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke-test:
+    name: Build and smoke test vote image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      IMAGE: vote-smoke:${{ github.sha }}
+      CONTAINER: vote-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Show tool versions
+        run: |
+          docker version
+          curl --version | head -n 1
+
+      - name: Build vote image (default final stage)
+        run: docker build --tag "$IMAGE" --file ./vote/Dockerfile ./vote
+
+      - name: Run vote container
+        run: docker run --detach --name "$CONTAINER" --publish "127.0.0.1:8080:80" "$IMAGE"
+
+      - name: Wait for HTTP 200 on GET /
+        run: |
+          code=$(curl --fail --silent --show-error --output /dev/null \
+                      --write-out '%{http_code}' \
+                      --retry 30 --retry-all-errors --retry-delay 2 \
+                      --connect-timeout 2 --max-time 5 \
+                      "http://127.0.0.1:8080/" || true)
+          echo "GET / returned HTTP ${code}"
+          [ "$code" = "200" ]
+
+      - name: Print container state and logs on failure
+        if: failure()
+        run: |
+          echo "--- Container state ---"
+          docker inspect --format 'status={{.State.Status}} exit_code={{.State.ExitCode}} error={{.State.Error}}' "$CONTAINER" \
+            || echo "Container was not created (the build or run step failed)"
+          echo "--- Container logs ---"
+          docker logs "$CONTAINER" || echo "No container logs available"
+
+      - name: Remove container
+        if: always()
+        run: docker rm --force "$CONTAINER" || true
