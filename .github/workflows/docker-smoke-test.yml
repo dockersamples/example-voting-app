@@ -1,0 +1,93 @@
+
+name: Vote Docker Smoke Test
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-smoke-test:
+    name: Build and test vote image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out pull request code
+        uses: actions/checkout@v4
+
+      - name: Display tool versions
+        run: |
+          git --version
+          docker --version
+          docker version
+
+      - name: Build, start and smoke-test vote image
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          IMAGE_NAME="vote-smoke-test"
+          CONTAINER_NAME="vote-smoke-test"
+          HOST_PORT="8080"
+
+          cleanup() {
+            exit_code=$?
+
+            if [ "$exit_code" -ne 0 ]; then
+              echo "Smoke test failed. Container logs:"
+              docker logs "$CONTAINER_NAME" 2>&1 || true
+            fi
+
+            docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+            exit "$exit_code"
+          }
+
+          trap cleanup EXIT
+
+          echo "Building the vote application image..."
+
+          docker build \
+            --tag "$IMAGE_NAME" \
+            --file ./vote/Dockerfile \
+            ./vote
+
+          echo "Starting the vote container..."
+
+          docker run --detach \
+            --name "$CONTAINER_NAME" \
+            --publish "127.0.0.1:${HOST_PORT}:80" \
+            "$IMAGE_NAME"
+
+          echo "Waiting for the application to become ready..."
+
+          success=false
+
+          for attempt in $(seq 1 30); do
+            HTTP_STATUS=$(
+              curl \
+                --silent \
+                --show-error \
+                --output /dev/null \
+                --write-out "%{http_code}" \
+                --max-time 3 \
+                "http://127.0.0.1:${HOST_PORT}/" \
+                2>/dev/null || true
+            )
+
+            if [ "$HTTP_STATUS" = "200" ]; then
+              echo "HTTP smoke test passed!"
+              echo "Received HTTP $HTTP_STATUS from the vote application."
+              success=true
+              break
+            fi
+
+            echo "Attempt ${attempt}/30: HTTP status '${HTTP_STATUS:-connection failed}'. Retrying..."
+            sleep 2
+          done
+
+          if [ "$success" != "true" ]; then
+            echo "ERROR: Vote application did not return HTTP 200 within the timeout."
+            exit 1
+          fi
