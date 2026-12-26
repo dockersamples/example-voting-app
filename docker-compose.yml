@@ -14,7 +14,7 @@ services:
       test: ["CMD", "curl", "-f", "http://localhost"]
       interval: 15s
       timeout: 5s
-      retries: 3
+      retries: 5
       start_period: 10s
     volumes:
      - ./vote:/usr/local/app
