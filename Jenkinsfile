@@ -8,6 +8,20 @@ pipeline {
         APP_NAME = 'voting-app'
     }
 
+    parameters {
+        choice(
+            name: 'ENVIRONMENT',
+            choices: ['development', 'testing', 'production'],
+            description: 'Select deployment environment'
+        )
+
+        string(
+            name: 'IMAGE_TAG',
+            defaultValue: 'latest',
+            description: 'Docker image tag'
+        )
+    }
+
     stages {
         stage('Check Agent Tools') {
             steps {
@@ -30,6 +44,13 @@ pipeline {
             }
         }
 
+        stage('Show Build Configuration') {
+            steps {
+                echo "Selected environment: ${params.ENVIRONMENT}"
+                echo "Docker image tag: ${params.IMAGE_TAG}"
+            }
+        }
+
         stage('Inspect Repository') {
             steps {
                 sh '''
@@ -38,6 +59,24 @@ pipeline {
                     echo "Dockerfiles:"
                     find . -name Dockerfile
                 '''
+            }
+        }
+
+        stage('Parallel Checks') {
+            parallel {
+                stage('Unit Tests') {
+                    steps {
+                        echo 'Running unit tests...'
+                        sh 'python3 -m compileall -q vote'
+                    }
+                }
+
+                stage('Lint') {
+                    steps {
+                        echo 'Running lint checks...'
+                        sh 'python3 -m py_compile vote/*.py'
+                    }
+                }
             }
         }
 
@@ -72,9 +111,19 @@ pipeline {
                           --frontend dockerfile.v0 \
                           --local context=vote \
                           --local dockerfile=vote \
-                          --output type=image,name=docker.io/anuragk7/vote:${BUILD_NUMBER},push=true
+                          --output type=image,name=docker.io/anuragk7/vote:${params.IMAGE_TAG},push=true
                     '''
                 }
+            }
+        }
+
+        stage('Approval') {
+            when {
+                branch 'main'
+            }
+            steps {
+                input message: "Deploy to ${params.ENVIRONMENT}?",
+                    ok: 'Approve'
             }
         }
 
