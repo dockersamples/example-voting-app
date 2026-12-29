@@ -56,7 +56,7 @@ concurrency:
 jobs:
   docker:
     name: 🐳 seed
-    uses: ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml@main
+    uses: ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml@fda4c411829a10e7a36b87cbe4452ea61f3293a7 # main
     permissions:
       contents: write           # releases on tags
       packages: write           # push to ghcr.io; pr-delete removes the PR preview package
@@ -78,7 +78,7 @@ jobs:
     name: 🛡️ seed scan
     needs: docker
     if: github.event_name == 'pull_request'
-    uses: ohanalabs-ai/github-platform/.github/workflows/docker-image-security.yaml@main
+    uses: ohanalabs-ai/github-platform/.github/workflows/docker-image-security.yaml@fda4c411829a10e7a36b87cbe4452ea61f3293a7 # main
     permissions:
       contents: read
       packages: read
@@ -95,7 +95,7 @@ jobs:
     name: 🔏 seed deploy stamp
     needs: docker
     if: github.event_name != 'pull_request'
-    uses: ohanalabs-ai/github-platform/.github/workflows/docker-scan-attest.yaml@main
+    uses: ohanalabs-ai/github-platform/.github/workflows/docker-scan-attest.yaml@fda4c411829a10e7a36b87cbe4452ea61f3293a7 # main
     permissions:
       contents: read
       packages: write           # push the signature / attestations next to the image

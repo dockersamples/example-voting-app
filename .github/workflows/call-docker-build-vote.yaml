@@ -23,7 +23,7 @@ jobs:
 
     name: Vote Call Docker Build
 
-    uses: dockersamples/.github/.github/workflows/reusable-docker-build.yaml@main
+    uses: dockersamples/.github/.github/workflows/reusable-docker-build.yaml@f6f94546d5d40f588f14b685adf05f281097c3e5 # main
 
     permissions:
       contents: read
