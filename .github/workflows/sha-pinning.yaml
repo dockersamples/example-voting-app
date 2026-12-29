@@ -1,0 +1,24 @@
+# 📌 sha-pinning — thin caller of the devsecops-github reusable (INTEGRATE-269). Our standard pin-method: inline —
+# every `uses:` SHA-pinned in the file (StepSecurity / Scorecard / zizmor read it) + .github/workflows/actions.lock
+# under the SHAs (gh actions-lock --no-narrow), which also locks the transitive actions of remote composites.
+# Verify runs on every PR (forks included, read token). publish-patch: same-repo PRs get the fix as the
+# `sha-pinning-patch` artifact (git apply --index it, or use the vionix client once its App exists).
+# Docs: https://github.com/ohanalabs-ai/github-platform/blob/main/products/devsecops-github/capabilities/sha-pinning.md
+name: 📌 sha-pinning
+run-name: 📌 SHA pinning + actions.lock for ${{ github.repository }}@${{ github.head_ref || github.ref_name }}
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  sha-pinning:
+    uses: ohanalabs-ai/github-platform/.github/workflows/github-pr-sha-pinning.yaml@fda4c411829a10e7a36b87cbe4452ea61f3293a7 # main
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      pin-method: inline
+      pin-scope: all
+      publish-patch: true
