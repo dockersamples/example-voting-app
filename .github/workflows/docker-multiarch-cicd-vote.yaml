@@ -22,9 +22,9 @@
 # itself stays as upstream wrote it (`docker-build-target`: https://github.com/ohanalabs-ai/github-platform/pull/80;
 # main/tag builds also need https://github.com/ohanalabs-ai/actions/pull/5, ref-build's `build-target`).
 #
-# The upstream dockersamples workflows (call-docker-build-*.yaml) are left untouched; they push to
-# dockersamples' own registries and need its Docker Hub secrets, so on this fork they fail when
-# they trigger (a change under vote/, result/ or worker/).
+# Vionix is the ONLY CI/CD of this fork (INTEGRATE-269). The upstream dockersamples workflows
+# (call-docker-build-*.yaml) were removed: they pushed to dockersamples' own Docker Hub / GHCR with its
+# secrets, so on this fork they failed on every PR and duplicated these builds.
 name: 🐳 vote
 run-name: 🐳 vote image (vote/) for ${{ github.event_name == 'pull_request' && format('PR {0}', github.event.pull_request.number) || github.ref_name }} @ ${{ github.sha }}
 

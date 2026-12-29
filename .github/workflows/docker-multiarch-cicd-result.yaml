@@ -16,9 +16,9 @@
 # docker-compose-context MUST equal the service's `build.context`: the reusable overrides the bake
 # target's context with it (default "." looks for ./Dockerfile at the repo root).
 #
-# The upstream dockersamples workflows (call-docker-build-*.yaml) are left untouched; they push to
-# dockersamples' own registries and need its Docker Hub secrets, so on this fork they fail when
-# they trigger (a change under vote/, result/ or worker/).
+# Vionix is the ONLY CI/CD of this fork (INTEGRATE-269). The upstream dockersamples workflows
+# (call-docker-build-*.yaml) were removed: they pushed to dockersamples' own Docker Hub / GHCR with its
+# secrets, so on this fork they failed on every PR and duplicated these builds.
 name: 🐳 result
 run-name: 🐳 result image (result/) for ${{ github.event_name == 'pull_request' && format('PR {0}', github.event.pull_request.number) || github.ref_name }} @ ${{ github.sha }}
 

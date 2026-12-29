@@ -3,9 +3,6 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
-    '.github/workflows/call-docker-build-result.yaml': []
-    '.github/workflows/call-docker-build-vote.yaml': []
-    '.github/workflows/call-docker-build-worker.yaml': []
     '.github/workflows/docker-multiarch-cicd-result.yaml': []
     '.github/workflows/docker-multiarch-cicd-seed.yaml': []
     '.github/workflows/docker-multiarch-cicd-vote.yaml': []
