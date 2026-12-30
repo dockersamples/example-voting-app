@@ -111,3 +111,7 @@ jobs:
       severity-threshold: NONE
       tailscale-oauth-client-id: ${{ vars.TS_FEDERATED_CLIENT_ID }}
       tailscale-audience: ${{ vars.TS_FEDERATED_AUDIENCE }}
+      # public repo → the stamp is also logged in the public Sigstore Rekor (the signer refuses `public` on a private repo)
+      tlog: public
+      # verify the stamp with the key committed here, not the one Vault returns at sign time
+      public-key: .github/keys/planeodev-ci-images.pub
