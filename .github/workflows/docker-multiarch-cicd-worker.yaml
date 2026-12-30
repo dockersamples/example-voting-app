@@ -51,7 +51,7 @@ concurrency:
 jobs:
   docker:
     name: 🐳 worker
-    uses: ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml@fda4c411829a10e7a36b87cbe4452ea61f3293a7 # main
+    uses: ohanalabs-ai/github-platform/.github/workflows/docker-multiarch-cicd.yaml@b0ddc550fc83c7932cd713b501af23e3feb279a9 # main 2026-12-30 (🔏 build attestation report)
     permissions:
       contents: write           # releases on tags
       packages: write           # push to ghcr.io; pr-delete removes the PR preview package
@@ -67,13 +67,17 @@ jobs:
       docker-compose-context: ./worker
       image-name-suffix: worker
       github-job-timeout-minutes: 30               # multi-arch (QEMU arm64) exceeds the 10-minute default
+      # main is built ONCE, by the push run: the pull_request `closed` run only deletes the PR preview. With `true` the
+      # merge built the same commit twice and the unsigned copy could take the tag (worker main-0b17847 → unsigned
+      # 09e7acdb…, the stamp signed 87e93006…). The push run also comments the 🔏 report on the merged PR.
+      ref-build-on-merge: false
 
   # PR image scan, report-only (the demo's findings are kept on purpose). Thin caller.
   scan:
     name: 🛡️ worker scan
     needs: docker
     if: github.event_name == 'pull_request'
-    uses: ohanalabs-ai/github-platform/.github/workflows/docker-image-security.yaml@fda4c411829a10e7a36b87cbe4452ea61f3293a7 # main
+    uses: ohanalabs-ai/github-platform/.github/workflows/docker-image-security.yaml@b0ddc550fc83c7932cd713b501af23e3feb279a9 # main 2026-12-30 (🔏 build attestation report)
     permissions:
       contents: read
       packages: read
@@ -90,7 +94,7 @@ jobs:
     name: 🔏 worker deploy stamp
     needs: docker
     if: github.event_name != 'pull_request'
-    uses: ohanalabs-ai/github-platform/.github/workflows/docker-scan-attest.yaml@fda4c411829a10e7a36b87cbe4452ea61f3293a7 # main
+    uses: ohanalabs-ai/github-platform/.github/workflows/docker-scan-attest.yaml@b0ddc550fc83c7932cd713b501af23e3feb279a9 # main 2026-12-30 (🔏 build attestation report)
     permissions:
       contents: read
       packages: write           # push the signature / attestations next to the image
